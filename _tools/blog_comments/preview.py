@@ -17,17 +17,56 @@ import tempfile
 import tkinter as tk
 import webbrowser
 
-from comments import MAIL_HOSTS, CommentStore, receive_comments
+from comments import MAIL_HOSTS, CommentStore, receive_comments, write_atomic
 
 
 REPO = Path(__file__).resolve().parents[2]
-DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AchmliBlog" / "comments"
+# AppData can be redirected when launched from a packaged desktop app.
+# Keep local moderation data beside the source so every launcher uses one copy.
+DATA = REPO / "_local" / "comments"
+LEGACY_DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AchmliBlog" / "comments"
 PUBLIC_THREADS = REPO / "_data" / "comment_threads.json"
 PORT = 18765
 MAILBOX = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._+-]*@(?:" + "|".join(re.escape(domain) for domain in MAIL_HOSTS) + r")\Z", re.I,
 )
 ARTICLE = re.compile(r'data-comment-post="([^"]+)"\s+data-comment-title="([^"]*)"')
+
+
+def migrate_local_data(source, destination):
+    destination.mkdir(parents=True, exist_ok=True)
+
+    def read_records(path):
+        records = {}
+        if path.exists():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    record = json.loads(line)
+                    if not isinstance(record, dict) or not isinstance(record.get("id"), str):
+                        raise ValueError("本地留言文件格式不正确，原文件已保留。")
+                    records[record["id"]] = record
+        return records
+
+    target = destination / "comments.jsonl"
+    current = read_records(target)
+    merged = current.copy()
+    for identifier, record in read_records(source / "comments.jsonl").items():
+        previous = merged.get(identifier)
+        if previous is None:
+            merged[identifier] = record
+        elif "deleted" in {previous.get("state"), record.get("state")}:
+            deleted = previous if previous.get("state") == "deleted" else record
+            merged[identifier] = {**{key: deleted[key] for key in ("id", "article", "root_id")},
+                                  "published": bool(previous.get("published") or record.get("published")),
+                                  "state": "deleted"}
+    if merged != current:
+        write_atomic(target, "".join(json.dumps(record, ensure_ascii=False) + "\n"
+                                     for record in merged.values()))
+
+    mailbox = destination / "mailbox.txt"
+    old_mailbox = source / "mailbox.txt"
+    if not mailbox.exists() and old_mailbox.exists():
+        write_atomic(mailbox, old_mailbox.read_text(encoding="utf-8"))
 
 
 def build_site(work):
@@ -305,7 +344,7 @@ def main():
     window = tk.Tk()
     window.withdraw()
     try:
-        DATA.mkdir(parents=True, exist_ok=True)
+        migrate_local_data(LEGACY_DATA, DATA)
         mailbox_file = DATA / "mailbox.txt"
         address = options.mailbox or (mailbox_file.read_text(encoding="utf-8").strip() if mailbox_file.exists() else "")
         if address and not MAILBOX.fullmatch(address):
