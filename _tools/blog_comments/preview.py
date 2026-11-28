@@ -17,14 +17,16 @@ import tempfile
 import tkinter as tk
 import webbrowser
 
-from comments import CommentStore, receive_comments
+from comments import MAIL_HOSTS, CommentStore, receive_comments
 
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "AchmliBlog" / "comments"
 PUBLIC_THREADS = REPO / "_data" / "comment_threads.json"
 PORT = 18765
-MAILBOX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*@(?:neirmail\.com|neir\.io)\Z", re.I)
+MAILBOX = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._+-]*@(?:" + "|".join(re.escape(domain) for domain in MAIL_HOSTS) + r")\Z", re.I,
+)
 ARTICLE = re.compile(r'data-comment-post="([^"]+)"\s+data-comment-title="([^"]*)"')
 
 
@@ -107,7 +109,7 @@ class Moderator(ttk.Frame):
         self.rows = {}
         self.mailbox = tk.StringVar(value=settings["mailbox"])
         self.password = tk.StringVar()
-        self.mail_status = tk.StringVar(value="连接 Neir 后，待审核留言会自动出现。")
+        self.mail_status = tk.StringVar(value="连接邮箱后，待审核留言会自动出现。")
         self.review_status = tk.StringVar(value="")
         self.filter = tk.StringVar()
         self.state = tk.StringVar(value="pending")
@@ -143,14 +145,14 @@ class Moderator(ttk.Frame):
         account = ttk.Frame(self)
         account.grid(row=1, column=0, sticky="ew")
         account.columnconfigure((0, 1), weight=1)
-        ttk.Label(account, text="Neir 邮箱地址").grid(row=0, column=0, sticky="w")
-        ttk.Label(account, text="应用密码").grid(row=0, column=1, sticky="w")
+        ttk.Label(account, text="邮箱地址").grid(row=0, column=0, sticky="w")
+        ttk.Label(account, text="密码或客户端授权码").grid(row=0, column=1, sticky="w")
         self.address_entry = ttk.Entry(account, textvariable=self.mailbox, width=34)
         self.address_entry.grid(row=1, column=0, sticky="ew", padx=(0, 8))
         self.password_entry = ttk.Entry(account, textvariable=self.password, show="•", width=22)
         self.password_entry.grid(row=1, column=1, sticky="ew", padx=(0, 8))
         self.password_entry.bind("<Return>", lambda _event: self.toggle_connection())
-        self.connection = ttk.Button(account, text="连接 Neir", command=self.toggle_connection)
+        self.connection = ttk.Button(account, text="连接邮箱", command=self.toggle_connection)
         self.connection.grid(row=1, column=2)
         ttk.Label(self, textvariable=self.mail_status).grid(row=2, column=0, sticky="w", pady=(4, 12))
 
@@ -198,7 +200,7 @@ class Moderator(ttk.Frame):
             return
         address, password = self.mailbox.get().strip(), self.password.get().strip()
         if not MAILBOX.fullmatch(address) or not password:
-            self.mail_status.set("请填写 Neir 邮箱地址和应用密码。")
+            self.mail_status.set("请填写 Neir 或科大校友邮箱地址，以及密码或客户端授权码。")
             return
         try:
             (self.store.path.parent / "mailbox.txt").write_text(address + "\n", encoding="utf-8")
@@ -209,8 +211,8 @@ class Moderator(ttk.Frame):
         self.password.set("")
         self.address_entry.configure(state="readonly")
         self.password_entry.configure(state="disabled")
-        self.mail_status.set("正在连接 Neir…")
-        self.connection.configure(text="断开 Neir")
+        self.mail_status.set("正在连接邮箱…")
+        self.connection.configure(text="断开邮箱")
         self.stop_mail = Event()
         self.worker = Thread(
             target=receive_comments, args=(address, password, self.store, self.stop_mail, self.inbox), daemon=True,
@@ -228,9 +230,9 @@ class Moderator(ttk.Frame):
             changed |= kind == "new"
         if self.worker and not self.worker.is_alive():
             if self.stop_mail.is_set():
-                self.mail_status.set("Neir 已断开。")
+                self.mail_status.set("邮箱已断开。")
             self.worker = None
-            self.connection.configure(text="连接 Neir", state="normal")
+            self.connection.configure(text="连接邮箱", state="normal")
             self.address_entry.configure(state="normal")
             self.password_entry.configure(state="normal")
         if changed:
@@ -307,7 +309,7 @@ def main():
         mailbox_file = DATA / "mailbox.txt"
         address = options.mailbox or (mailbox_file.read_text(encoding="utf-8").strip() if mailbox_file.exists() else "")
         if address and not MAILBOX.fullmatch(address):
-            raise ValueError("请输入有效的 Neir 邮箱地址。")
+            raise ValueError("请输入有效的 Neir 或科大校友邮箱地址。")
         if options.mailbox:
             mailbox_file.write_text(address + "\n", encoding="utf-8")
         settings = {"mailbox": address}

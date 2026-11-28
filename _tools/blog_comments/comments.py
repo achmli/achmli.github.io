@@ -14,6 +14,11 @@ from threading import RLock
 
 
 MAIL_HOST = "mail.neirmail.com"
+MAIL_HOSTS = {
+    "neirmail.com": MAIL_HOST,
+    "neir.io": MAIL_HOST,
+    "ustc.edu": "imap.qiye.163.com",
+}
 SUBJECT = "Blog-Comment-"
 COMMENT_ID = re.compile(r"[a-f0-9]{32}\Z")
 PACKET = re.compile(r"ACHMLI-COMMENT-V1\s+([A-Za-z0-9_-]{1,16384})(?![A-Za-z0-9_-])")
@@ -182,19 +187,25 @@ class CommentStore:
 
 
 def receive_comments(address, password, store, stop, updates):
+    host = MAIL_HOSTS.get(address.rsplit("@", 1)[-1].lower())
+    if not host:
+        updates.put(("error", "暂不支持这个邮箱，请使用 Neir 或科大校友邮箱。"))
+        return
     while not stop.is_set():
         try:
-            with imaplib.IMAP4_SSL(MAIL_HOST, ssl_context=ssl.create_default_context(), timeout=14) as inbox:
+            with imaplib.IMAP4_SSL(host, ssl_context=ssl.create_default_context(), timeout=14) as inbox:
                 try:
                     inbox.login(address, password)
                 except imaplib.IMAP4.abort:
                     raise
                 except imaplib.IMAP4.error:
-                    updates.put(("error", "Neir 登录失败。请检查邮箱地址和应用密码。"))
+                    updates.put(("error", "邮箱登录失败。请检查地址、密码或授权码，并确认已开启 IMAP。"))
                     return
+                if "ID" in inbox.capabilities:
+                    inbox.xatom("ID", '("name" "AchmliBlog" "version" "1.0")')
                 if inbox.select("INBOX", readonly=True)[0] != "OK":
                     raise imaplib.IMAP4.abort("Could not open the inbox")
-                updates.put(("status", "已连接 Neir，正在检查收件箱。"))
+                updates.put(("status", "已连接邮箱，正在检查收件箱。"))
                 checked = set()
                 while not stop.is_set():
                     status, matches = inbox.uid("search", None, "HEADER", "SUBJECT", f'"{SUBJECT}"')
