@@ -207,24 +207,40 @@ def receive_comments(address, password, store, stop, updates):
                     raise imaplib.IMAP4.abort("Could not open the inbox")
                 updates.put(("status", "已连接邮箱，正在检查收件箱。"))
                 checked = set()
+                matched = 0
+                parsed = 0
+                imported = 0
                 while not stop.is_set():
-                    status, matches = inbox.uid("search", None, "HEADER", "SUBJECT", f'"{SUBJECT}"')
+                    status, matches = inbox.uid("search", None, "ALL")
                     if status != "OK":
                         raise imaplib.IMAP4.abort("Search failed")
-                    for uid in (matches[0] or b"").split():
+                    uids = (matches[0] or b"").split()
+                    pending = [uid for uid in uids if uid not in checked]
+                    for uid in sorted(pending, key=int, reverse=True)[:100]:
                         if stop.is_set():
                             return
-                        if uid in checked:
+                        status, headers = inbox.uid("fetch", uid, "(BODY.PEEK[HEADER.FIELDS (SUBJECT)])")
+                        if status != "OK":
+                            raise imaplib.IMAP4.abort("Header fetch failed")
+                        raw_headers = b"".join(part[1] for part in headers if isinstance(part, tuple))
+                        mail_headers = BytesParser(policy=policy.default).parsebytes(raw_headers, headersonly=True)
+                        subject = str(mail_headers.get("Subject", ""))
+                        checked.add(uid)
+                        if SUBJECT not in subject:
                             continue
+                        matched += 1
                         status, parts = inbox.uid("fetch", uid, "(BODY.PEEK[])")
                         if status != "OK":
                             raise imaplib.IMAP4.abort("Fetch failed")
                         for part in parts:
                             if isinstance(part, tuple):
                                 packet = parse_comment(part[1])
-                                if packet and store.import_comment(packet):
-                                    updates.put(("new", "收到新留言，等待审核。"))
-                        checked.add(uid)
+                                if packet:
+                                    parsed += 1
+                                    if store.import_comment(packet):
+                                        imported += 1
+                                        updates.put(("new", "收到新留言，等待审核。"))
+                    updates.put(("status", f"收件箱 {len(uids)} 封，检查 {len(checked)} 封，留言 {matched} 封，识别 {parsed} 封，新增 {imported} 条。"))
                     stop.wait(8)
         except (OSError, imaplib.IMAP4.error):
             if not stop.is_set():
